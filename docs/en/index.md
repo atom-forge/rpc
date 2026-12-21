@@ -9,3 +9,4 @@ Rpc is a full-stack RPC (Remote Procedure Call) framework for TypeScript project
 * [Server-side Usage](./server-side-usage.md)
 * [Client-side Usage](./client-side-usage.md)
 * [Framework Adapters](./framework-adapters.md)
+* [Upgrading](./upgrading.md)

@@ -4,7 +4,7 @@
 
 ## 1. Probléma
 
-A Tango API definíciója teljes TypeScript típusinformációt hordoz, de ez a tudás jelenleg nem hasznosítható automatikusan:
+A Rpc API definíciója teljes TypeScript típusinformációt hordoz, de ez a tudás jelenleg nem hasznosítható automatikusan:
 - A frontend projekteknek manuálisan kell ismerniük az API szignatúráját
 - Nincs automatikus OpenAPI/Swagger dokumentáció
 - A szerver és kliens típusok szinkronban tartása manuális feladat
@@ -38,12 +38,12 @@ A build-szkript (`scripts/generate-exports.ts`) **`ts-morph`** alapon dolgozik �
 ### `.d.ts` — Kliens típusdefiníció
 
 ```typescript
-// tango-client.d.ts — automatikusan generált, ne szerkeszd!
+// rpc-client.d.ts — automatikusan generált, ne szerkeszd!
 
 type GetProfileArgs = { userId: string };
 type GetProfileResponse = Promise<{ id: string; name: string; email: string }>;
 
-export interface TangoClient {
+export interface RpcClient {
   users: {
     getProfile: {
       $query: (args: GetProfileArgs) => GetProfileResponse;
@@ -52,7 +52,7 @@ export interface TangoClient {
 }
 ```
 
-A frontend projekt ezt importálja a `createClient<TangoClient>()` híváshoz — teljes típusbiztonság, manuális karbantartás nélkül.
+A frontend projekt ezt importálja a `createClient<RpcClient>()` híváshoz — teljes típusbiztonság, manuális karbantartás nélkül.
 
 ### `openapi.json` — OpenAPI 3.0 Specifikáció
 
@@ -67,7 +67,7 @@ Az elkészült specifikáció közvetlenül használható Swagger UI-jal, Redoc-
 
 - **Nulla duplikáció:** a szerver kód változásakor a kliens típusok és a dokumentáció automatikusan frissülnek
 - **Biztonságos refaktorálás:** ha az `implementation` visszatérési típusa változik, a build azonnal jelzi a kliens-oldali inkompatibilitást
-- **Ökoszisztéma-kompatibilitás:** az OpenAPI specifikáció révén a Tango API integrálható marad külső eszközökkel
+- **Ökoszisztéma-kompatibilitás:** az OpenAPI specifikáció révén a Rpc API integrálható marad külső eszközökkel
 
 ## 6. Kapcsolódás a Flattening Architektúrához
 

@@ -4,10 +4,12 @@ import {CookieManager} from "../util/cookies.js";
  * The ServerContext class represents the context of a server request, holding
  * details such as headers, arguments, environment variables, caching, and status management.
  * It is designed to provide a streamlined interface for interacting with server-side request data.
- * @internal
+ * Extend it to add application-specific members, and pass a factory via `createHandler`'s
+ * `createServerContext` option.
  */
 export class ServerContext {
 	private _cache: number = 0;
+	private _cachePublic: boolean = false;
 	private _status: number = 200;
 	private readonly start: number;
 
@@ -42,19 +44,27 @@ export class ServerContext {
 
 	/** A Map of custom environment variables relevant to the server context. */
 	public readonly env: Map<string | symbol, any> = new Map();
-	/** An object with methods to set and get cache duration. */
+	/**
+	 * Cache policy for GET responses. `set(seconds)` emits `Cache-Control: private, max-age=…`;
+	 * pass `{public: true}` only for responses that are identical for every caller and may be
+	 * stored by shared caches (CDNs, proxies).
+	 */
 	public readonly cache = {
-		set: (seconds: number) => (this._cache = Math.max(0, Math.floor(seconds))),
+		set: (seconds: number, options?: { public?: boolean }) => {
+			this._cachePublic = options?.public ?? false;
+			return (this._cache = Math.max(0, Math.floor(seconds)));
+		},
 		get: () => this._cache,
+		isPublic: () => this._cachePublic,
 	};
 	/** An object providing methods to set or retrieve response status codes, as well as predefined shortcuts for common HTTP status codes. */
 	public readonly status = {
-		set: (status: number) => (this._status = status),
+		set: (status: number) => {
+			if (!Number.isInteger(status) || status < 200 || status > 599)
+				throw new RangeError(`Invalid RPC response status: ${status} (expected 200-599)`);
+			return (this._status = status);
+		},
 		get: () => this._status,
-		// 1xx - Informational
-		continue: () => (this._status = 100),
-		switchingProtocols: () => (this._status = 101),
-		processing: () => (this._status = 102),
 		// 2xx - Success
 		ok: () => (this._status = 200),
 		created: () => (this._status = 201),

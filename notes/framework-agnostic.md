@@ -1,14 +1,14 @@
-# Tango Framework-Agnosztikussá Tétele Adapterek Segítségével
+# Rpc Framework-Agnosztikussá Tétele Adapterek Segítségével
 
 > **Státusz: tervezett — jövőbeli verzió**
 
 ## 1. Probléma
 
-A Tango szerveroldali implementációja (`createHandler`) jelenleg szorosan kötődik a SvelteKit keretrendszerhez: a `RequestEvent` objektumot közvetlenül használja, ami megakadályozza a más keretrendszerekben (Express, Hono, Next.js, Fastify, vanilla Node.js) való alkalmazást.
+A Rpc szerveroldali implementációja (`createHandler`) jelenleg szorosan kötődik a SvelteKit keretrendszerhez: a `RequestEvent` objektumot közvetlenül használja, ami megakadályozza a más keretrendszerekben (Express, Hono, Next.js, Fastify, vanilla Node.js) való alkalmazást.
 
 ## 2. Megoldás: Adapter Architektúra
 
-A cél a Tango magjának leválasztása a SvelteKit-specifikus kódtól. A megközelítés a webes szabványokra (`Request`, `Response`) épít — sem saját belső interfészek, sem keretrendszer-import a core-ban.
+A cél a Rpc magjának leválasztása a SvelteKit-specifikus kódtól. A megközelítés a webes szabványokra (`Request`, `Response`) épít — sem saját belső interfészek, sem keretrendszer-import a core-ban.
 
 ### Adatfolyam
 
@@ -18,7 +18,7 @@ Framework-specifikus kérés
     Adapter
   (framework → Request)
         ↓
-  Tango Core (coreHandler)
+  Rpc Core (coreHandler)
   (Request + routeInfo + adapterContext)
         ↓
   szabványos Response
@@ -84,7 +84,7 @@ A jelenlegi `createHandler` visszatérési értéke `[handler, apiDefinition]`. 
 
 ## 4. Előnyök
 
-- A Tango core nem importál semmit a `@sveltejs/kit`-ből
+- A Rpc core nem importál semmit a `@sveltejs/kit`-ből
 - Új keretrendszer támogatása egyetlen adapter fájl megírásával elvégezhető
 - A `coreHandler` szabványos `Request` objektumokkal önállóan tesztelhető
 - A flattening architektúra (v0.2.0) közvetlen alapja az adapter-kompatibilis core-nak

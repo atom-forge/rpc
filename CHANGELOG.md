@@ -4,7 +4,63 @@
 
 ### Added
 
+- `TODO.md` for planned work and a `notes/` folder for ideas, plans, and specs, with rules in `AGENTS.md`: neither is an instruction, finished items leave `TODO.md`, and neither is shipped. The former `ideas/` folder moved to `notes/`; `TODO.md` lists the remaining framework tasks.
 - Add a self-contained English BookMD book in `book/`, with a front page, ordered chapters adapted from the documentation, metadata for navigation and external inclusion, Mermaid diagrams for type sharing and the request/response lifecycle, callouts highlighting validation, error handling, middleware returns, and content negotiation, and practical explanations around examples and integration choices.
+- Add `TODO.md` with a prioritized list of fixes from a project review, covering security (CSRF, cache headers), missing exports, response handling bugs, client typing issues, documentation errors, and missing tests/CI.
+- Export `ServerContext`, `ClientContext`, and the public types `ServerMiddleware`, `ClientMiddleware`, `CallOptions`, `OnProgress`, `ApiDefinition`, `ApiClientDefinition`, `MiddlewareConfig`, `CookieManager`, and `CookieOptions` from the package entry point, so the documented custom server context pattern works.
+- Add a `csrfProtection` option to `createHandler` (default `true`) and a `{public?: boolean}` option to `ctx.cache.set()`.
+- **Breaking:** Add `maxBodySize` (default 1 MiB) and `maxUploadSize` (default 100 MiB) options to `createHandler`; larger request bodies are rejected with `413` before the endpoint runs, including streamed bodies without `Content-Length`.
+- Add an `onError(error, ctx, correlationId)` option to `createHandler` for reporting unhandled endpoint errors.
+- Client middleware can short-circuit by returning its own `RpcResponse` (e.g. `RpcResponse.ok(cached)`) without calling `next()`.
+- `isError(code)` now narrows built-in codes to their shapes (`INVALID_ARGUMENT` → `issues`, `INTERNAL_ERROR` → `correlationId`, `NETWORK_ERROR` → `message`); export the `BuiltinRpcError` and `RpcValidationIssue` types.
+- Add a `cors` option to `createHandler` (allowed origins, credentials, allowed/exposed headers, preflight max-age): it answers `OPTIONS` preflights and adds `Access-Control-*` and `Vary: Origin` headers to every response; without it, behavior is unchanged.
+- **Breaking:** `$get` arguments now support arrays (sent as repeated `key[]` parameters and parsed back as string arrays, including single-element arrays) and `Date` values (ISO strings); repeated plain query keys become arrays on the server.
+- **Breaking:** Report cancelled calls as `ABORTED` instead of `NETWORK_ERROR`, including aborts while the response body is read; `isError('ABORTED')` narrows to `{message}`.
+- Zod argument schemas now support async refinements.
+- Add a `transport` option to `createClient` (`createClient('/rpc', { transport: rpcHandler })` or any `(request) => Promise<Response>`), enabling in-process SSR calls and framework-provided fetch functions; client middleware still runs.
+- Add a `timeout` call option; timed-out calls report `TIMEOUT` (`isError('TIMEOUT')` narrows to `{message}`) and the timer is cleared when the call finishes.
+- **Breaking:** `$query` calls whose URL would exceed `maxUrlLength` (a new `createClient` option, default 4096) now send their arguments as a MessagePack `POST` body; the handler accepts `POST` queries with JSON or MessagePack bodies.
+- Add an *Upgrading* chapter (`book/upgrading.md`, carried over to `docs/en` and `docs/hu`, linked from the book, the docs indexes, and `README-AI.md`) with the 0.3.19 → 0.4.0 migration notes: every change that needs action, with before/after behavior and what to do.
+- Add a test suite (`bun run test`) that runs under both Node.js and Bun, compile-time type tests, a CI workflow for pushes and pull requests, and a test step before publishing.
+
+### Changed
+
+- **Breaking:** Only argument validation maps to `INVALID_ARGUMENT`; a `ZodError` thrown inside an endpoint implementation is now treated as an unhandled error (`INTERNAL_ERROR`) instead of leaking its issues to the client.
+- **Breaking:** `$get` now throws a `TypeError` for object arguments instead of sending `"[object Object]"`.
+- `rpc.error.*` helpers now always keep their own error code; `details` / `result` can no longer override the `atomforge.rpc.error` key.
+- `package.json` `exports` lists the `types` condition first, as TypeScript recommends.
+- Stop tracking the `.idea/` IDE folder and ignore it.
+- Unify the repository name after the `tango` → `rpc` rename: `package.json` `repository` now uses `git+https://github.com/atom-forge/rpc.git` (the form npm provenance expects), the lockfile carries the `@atom-forge/rpc` package name, and the idea notes refer to Rpc instead of Tango.
+- Replace Hungarian code comments in the client source with English ones and fix the `ClientContext` JSDoc for `abortSignal` and `onProgress`.
+- Translate the 0.3.18 changelog entry to English.
+- Add documentation rules in `AGENTS.md`: the `book/` BookMD book is the source of truth (intro, usage chapters, upgrading, AI Notes); changes flow one way to `docs/en/` (a single page or chapter files mirroring the book, depending on size; AI Notes stays book-only) and then to its Hungarian translation in `docs/hu/`; every change that may require user action is documented in `book/upgrading.md` (with `Unreleased` as the target version until it is decided) and marked **Breaking:** in the changelog; `README-AI.md` is kept in sync with the AI Notes chapter.
+- Document that `rpc.error.internalError()` returns HTTP `200` while unhandled exceptions return `500` with the same code, and that middleware assignments on `cfg` append rather than replace.
+- Fix documentation: the Next.js App Router adapter receives the `Request` directly, the Express adapter now streams the body correctly and keeps multiple `Set-Cookie` headers, and the `get` + Zod example uses `z.coerce.number()` because plain GET arguments are strings.
+- Agent instructions follow the AtomForge structure: `AGENTS.md` holds a short project description, a pointer to `README-AI.md`, the documentation model, and when to read which rule file. `AGENTS/devrules.md` holds this package's own development rules, source layout, and commands; `AGENTS/changelog.md` and `AGENTS/documentation.md` are shared and identical in every AtomForge package (`documentation.md` covers the book-first and reference-first documentation models, BookMD authoring with a link to the canonical BookMD LLM reference, the upgrading chapter, and `README-AI.md` versus AI Notes).
+- `README.md` has a uniform *Documentation* section linking to the published book, the English and Hungarian docs, and `README-AI.md`.
+
+### Removed
+
+- **Breaking:** Remove the `ctx.status.continue()`, `switchingProtocols()`, and `processing()` shortcuts; 1xx statuses cannot be returned as an RPC response.
+
+### Fixed
+
+- **Breaking:** Responses with status `204`, `205`, or `304` are now sent without a body; previously Node.js rejected them and the call failed with `INTERNAL_ERROR`.
+- **Breaking:** `ctx.status.set()` now throws a clear `RangeError` for codes outside 200–599 instead of failing later in the `Response` constructor.
+- **Breaking:** `createHandler`'s `match()` and `handle()` now match the prefix on a path segment boundary, so `/rpc` no longer captures `/rpcx` or `/rpc-admin`.
+- **Breaking:** Unhandled endpoint errors are now returned in the negotiated format (MessagePack or JSON) with the headers and cookies set so far, and the `correlationId` sent to the client is now logged with the error.
+- The client now uses the middleware chain's return value; previously a middleware returning without calling `next()` crashed the call, and `clientLogger` did not return the response it received.
+- **Breaking:** Client argument types now use the Zod schema's input type, so fields with defaults are optional, and `args` can be omitted for endpoints without required arguments.
+- A malformed multipart body now returns `400` instead of `500`.
+- Building a request no longer removes file arguments from `ctx.args`, so a client middleware that retries `next()` resends the files and `ctx.getArgs()` still contains them.
+- Progress-tracked calls (XHR) now send cookies cross-origin (`withCredentials`), matching the fetch path.
+- **Breaking:** `createHandler` now throws at startup when two endpoint names map to the same kebab-case path (e.g. `getUserID` and `getUserId`) instead of silently overwriting one.
+
+### Security
+
+- **Breaking:** Block CSRF on commands: the handler now matches the exact request media type instead of a substring (so CORS-safelisted values such as `text/plain; x=application/json` are rejected), no longer treats a missing `Content-Type` as MessagePack (`415`), and requires the `x-atom-forge-rpc` header on multipart commands (`403`); the client sends this header automatically for uploads.
+- **Breaking:** GET cache headers now default to `Cache-Control: private` instead of `public`, so personalized responses are not stored by shared caches; use `ctx.cache.set(seconds, {public: true})` to opt in.
+- Every RPC response now includes `Vary: Accept`, preventing shared caches from serving a MessagePack response to a JSON client or vice versa.
 
 ---
 
@@ -20,7 +76,7 @@
 
 ### Changed
 
-- **Client logger** — RPC-hívásonként külön gyűjti és egyben írja ki a böngészős logot; a fejléc típust, HTTP- és RPC-státuszt, valamint szerver- és kliensidőt mutat.
+- **Client logger** — collects the browser console output of each RPC call and prints it as a single group; the group header shows the call type, the HTTP and RPC status, and the server and client timing.
 
 ---
 

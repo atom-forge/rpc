@@ -20,12 +20,13 @@
 	"types": "dist/index.d.ts",
 	"exports": {
 		".": {
-			"import": "./dist/index.js",
-			"types": "./dist/index.d.ts"
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
 		}
 	},
 	"repository": {
-		"url": "git://github.com/atom-forge/rpc.git"
+		"type": "git",
+		"url": "git+https://github.com/atom-forge/rpc.git"
 	},
 	"files": [
 		"dist",
@@ -37,6 +38,8 @@
 	],
 	"scripts": {
 		"build": "tsc",
+		"typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
+		"test": "tsc && tsc -p tsconfig.test.json && node --test \"test/*.test.ts\" && bun test ./test",
 		"prepublishOnly": "bun run build",
 		"release": "npm publish --access public",
 		"pub-check": "bun run scripts/pub-check.ts",

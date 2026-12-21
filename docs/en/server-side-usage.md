@@ -48,6 +48,44 @@ const rpcHandler = createHandler(api, '/rpc', {
 });
 ```
 
+### CSRF Protection
+
+Commands only accept the `application/json`, `application/msgpack`, and `multipart/form-data` content types; the media type must match exactly (parameters such as `charset` are allowed). A request without a `Content-Type` is rejected with `415`.
+
+JSON and MessagePack bodies cannot be sent cross-site without a CORS preflight. Multipart bodies can, so multipart commands must also carry the `x-atom-forge-rpc` header, otherwise the handler responds with `403`. The Rpc client adds this header automatically. If non-Rpc clients (for example plain HTML forms) must post multipart data, disable the check and protect against CSRF another way:
+
+```typescript
+const rpcHandler = createHandler(api, '/rpc', {csrfProtection: false});
+```
+
+### Cross-Origin Access (CORS)
+
+By default the handler only serves same-origin callers: `OPTIONS` requests get `405` and no `Access-Control-*` headers are sent. To call the API from another origin, enable `cors`:
+
+```typescript
+const rpcHandler = createHandler(api, '/rpc', {
+	cors: {
+		origin: ['https://app.example.com'], // exact origin, list, '*', or (origin) => boolean
+		credentials: true,                   // send cookies cross-origin
+		maxAge: 600,                         // cache preflights for 10 minutes
+	},
+});
+```
+
+The handler then answers preflights (`204` for allowed origins, `403` otherwise) and adds `Access-Control-Allow-Origin`, `Vary: Origin`, and, when enabled, `Access-Control-Allow-Credentials` to every response, including errors. `allowHeaders` (default: `content-type`, `accept`, `x-atom-forge-rpc`) and `exposeHeaders` (default: `x-atom-forge-rpc-exec-time`) can be overridden. Your framework route must also pass `OPTIONS` requests to the handler.
+
+### Limits and Error Reporting
+
+```typescript
+const rpcHandler = createHandler(api, '/rpc', {
+	maxBodySize: 1024 * 1024,         // JSON/MessagePack command bodies (default: 1 MiB)
+	maxUploadSize: 100 * 1024 * 1024, // multipart uploads (default: 100 MiB)
+	onError: (error, ctx, correlationId) => logger.error({error, correlationId}),
+});
+```
+
+Bodies over the limit are rejected with `413` before the endpoint runs. When an endpoint throws, the client receives `INTERNAL_ERROR` with a `correlationId` (HTTP `500`, in the negotiated format, keeping headers and cookies set so far). The same `correlationId` is passed to `onError`; without `onError` it is logged with `console.error`.
+
 ## The `rpc` object
 
 The `rpc` object provides methods for defining your API endpoints. The method you use on the server determines how the client must call the endpoint.
@@ -88,14 +126,14 @@ Every handler and server-side middleware receives a `ctx` object with the follow
 | `ctx.cookies`            | Cookie manager: `get(name)`, `set(name, value, opts?)`, `delete(name, opts?)`, `getAll()`. |
 | `ctx.headers.request`    | The incoming request headers.                                                              |
 | `ctx.headers.response`   | The mutable response headers.                                                              |
-| `ctx.cache.set(seconds)` | Sets the `Cache-Control` max-age for GET responses.                                        |
+| `ctx.cache.set(seconds, {public?})` | Sets the `Cache-Control` max-age for GET responses (`private` unless `public: true`). |
 | `ctx.cache.get()`        | Returns the current cache duration.                                                        |
-| `ctx.status.set(code)`   | Sets the HTTP response status code.                                                        |
+| `ctx.status.set(code)`   | Sets the HTTP response status code (200–599).                                              |
 | `ctx.status.notFound()`  | Shorthand for common HTTP codes (see below).                                               |
 | `ctx.env`                | A `Map<string\|symbol, any>` for passing data between middlewares.                         |
 | `ctx.elapsedTime`        | Server-side elapsed time in milliseconds.                                                  |
 
-**Status shortcuts:** `ok`, `created`, `accepted`, `noContent`, `badRequest`, `unauthorized`, `forbidden`, `notFound`, `methodNotAllowed`, `conflict`, `tooManyRequests`, `serverError`, `serviceUnavailable`, and more.
+**Status shortcuts:** `ok`, `created`, `accepted`, `noContent`, `badRequest`, `unauthorized`, `forbidden`, `notFound`, `methodNotAllowed`, `conflict`, `tooManyRequests`, `serverError`, `serviceUnavailable`, and more. For `204`, `205`, and `304` the response is sent without a body, and the client receives `null` as the result.
 
 ## Caching
 
@@ -111,6 +149,14 @@ const api = {
 	},
 };
 ```
+
+By default the response is sent with `Cache-Control: private, max-age=…`, so only the caller's browser may store it. Pass `{public: true}` when the response is identical for every caller and shared caches (CDNs, proxies) may store it:
+
+```typescript
+ctx.cache.set(300, {public: true}); // Cache-Control: public, max-age=300
+```
+
+Every response also carries `Vary: Accept`, because the same URL can return MessagePack or JSON depending on the `Accept` header.
 
 ## Error Handling
 
@@ -144,11 +190,15 @@ return rpc.error.make('POST_ALREADY_EXISTS', 'This slug already exists', {slug: 
 | `rpc.error.internalError(details?)`       | `INTERNAL_ERROR`    | Handled internal failure (auto `correlationId`) |
 | `rpc.error.make(code, message?, result?)` | custom              | Any custom error code                           |
 
+`rpc.error.internalError()` is a *returned* application error: like the other helpers it is sent with HTTP `200`, and the client checks it with `res.isError('INTERNAL_ERROR')`. An *unhandled exception* produces the same code but with HTTP `500` (see [Limits and Error Reporting](#limits-and-error-reporting)). Treat the error code, not the HTTP status, as the source of truth. The error code always wins: `details` or `result` cannot override it.
+
 ## `zod` integration
 
 Rpc has built-in support for `zod` for input validation. Install `zod` as a dependency of your project and import it directly.
 
-If validation fails, Rpc automatically returns an application-level error (`200 OK`) with code `INVALID_ARGUMENT` and the `ZodIssue` array in the `issues` field. The handler does not run.
+If validation fails, Rpc automatically returns an application-level error (`200 OK`) with code `INVALID_ARGUMENT` and the `ZodIssue` array in the `issues` field. The handler does not run. Async refinements are supported. Only the argument validation maps to `INVALID_ARGUMENT`: a `ZodError` thrown by your own code inside the handler is treated as an unhandled error (`INTERNAL_ERROR`).
+
+`createHandler` throws at startup if two endpoint names map to the same path (for example `getUserID` and `getUserId` both become `get-user-id`).
 
 ```typescript
 // Server-side
@@ -172,7 +222,8 @@ const api = {
 ```typescript
 rpc.zod({id: z.number()}).query(async ({id}, ctx) => { ...
 })
-rpc.zod({id: z.number()}).get(async ({id}, ctx) => { ...
+// get arguments arrive as strings: coerce non-string types
+rpc.zod({id: z.coerce.number()}).get(async ({id}, ctx) => { ...
 })
 ```
 

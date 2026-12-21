@@ -33,8 +33,37 @@ const result = await client.posts.list.$query({page: 1}, {
 
 	// Egyéni kérés (request) fejlécek hozzáadása csak ehhez a híváshoz
 	headers: new Headers({'X-Custom-Header': 'value'}),
+
+	// Megszakítás 5 másodperc után; ekkor a válasz státusza 'TIMEOUT'
+	timeout: 5000,
 });
 ```
+
+## Kliens opciók
+
+A `createClient` egy opcionális második argumentumot is fogad:
+
+```typescript
+const [client, cfg] = createClient<typeof api>('/rpc', {
+	// A fetch/XHR lecserélése: (request) => Promise<Response> függvény, vagy handle()-del rendelkező objektum
+	transport: rpcHandler,
+	// Az ennél hosszabb $query URL-ek POST törzsben küldik az argumentumokat (alapértelmezés: 4096)
+	maxUrlLength: 4096,
+});
+```
+
+**Szerveroldali renderelés (SSR).** Szerveren add át az `RpcHandler`-t (vagy egy keretrendszer-fetch-et, pl. a SvelteKit `event.fetch`-ét) `transport`-ként, így a végpontok HTTP-kör nélkül, folyamaton belül hívódnak. A kliens middleware-ek továbbra is lefutnak, ezért ha a végpontoknak kell, egy middleware-rel add tovább a bejövő kérés sütijeit vagy authorization fejlécét. Egyedi transport esetén nincs `onProgress` jelentés.
+
+```typescript
+// csak szerveroldali modul
+const [serverClient, serverCfg] = createClient<typeof api>('/rpc', {transport: rpcHandler});
+serverCfg.$ = makeClientMiddleware(async (ctx, next) => {
+	ctx.request.headers.set('cookie', incomingCookieHeader);
+	return await next();
+});
+```
+
+**Hosszú lekérdezések.** A `$query` argumentumai az URL-ben utaznak. Ha az URL hosszabb lenne a `maxUrlLength`-nél, a kliens MessagePack `POST` törzsben küldi őket; a szerver mindkettőt elfogadja. Az ilyen `POST` lekérdezések válasza nem kerül HTTP-cache-be.
 
 ## Request építés
 
@@ -118,6 +147,8 @@ Minden RPC hívás egy `RpcResponse` objektummal tér vissza, amely a következ�
 - Alkalmazásszintű hibák: `'INVALID_ARGUMENT'`, `'PERMISSION_DENIED'`, egyedi kódok, stb.
 - Transzport hibák: `'HTTP:401'`, `'HTTP:404'`, `'HTTP:500'`, stb.
 - Hálózati hibák: `'NETWORK_ERROR'`
+- Megszakított kérések (`abortSignal`): `'ABORTED'`
+- Időtúllépés (`timeout`): `'TIMEOUT'`
 
 ```typescript
 const res = await client.posts.create.$command({title: 'Hello'});
@@ -192,7 +223,7 @@ cfg.$ = clientLogger('/rpc'); // globális alkalmazás
 
 A `makeClientMiddleware` függvény kliensoldali middleware létrehozására szolgál.
 
-> ⚠️ **Mindig térj vissza (`return`) az `await next()` hívással** a middleware-edben. Ha meghívod a `next()`-et anélkül, hogy visszatérnél az eredményével, a válasz elveszik, és a hívó `undefined`-ot fog kapni.
+> ⚠️ **Mindig térj vissza (`return`) az `await next()` hívással** a middleware-edben, vagy utófeldolgozás után a mentett eredménnyel. A hívó azt kapja, amit a middleware-lánc visszaad.
 
 ```typescript
 import {makeClientMiddleware} from '@atom-forge/rpc';
@@ -207,3 +238,19 @@ const loggerMiddleware = makeClientMiddleware(async (ctx, next) => {
 // Middleware alkalmazása az összes útvonalra
 cfg.$ = loggerMiddleware;
 ```
+
+A `cfg.$`-hez, egy csoporthoz vagy egy végponthoz való értékadás **hozzáfűz** a már ott regisztrált middleware-ekhez, nem cseréli le őket. A futási sorrend kívülről befelé halad: globális, csoport, végpont, ezen belül a regisztráció sorrendjében.
+
+A middleware a `next()` hívása nélkül is válaszolhat — például cache-ből vagy tesztben — egy saját `RpcResponse` visszaadásával:
+
+```typescript
+import {makeClientMiddleware, RpcResponse} from '@atom-forge/rpc';
+
+cfg.posts.list = makeClientMiddleware(async (ctx, next) => {
+	const cached = cache.get(ctx.getArgs());
+	if (cached) return RpcResponse.ok(cached); // nincs hálózati kérés
+	return await next();
+});
+```
+
+A hívó azt kapja, amit a middleware-lánc visszaad. Ha egy middleware meghívja a `next()`-et, de nem tér vissza vele, a kliens a hálózati válaszra esik vissza; ha egyik sem ad `RpcResponse`-t, a hívás `TypeError`-t dob.

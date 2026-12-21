@@ -44,21 +44,32 @@ A dedicated route keeps ownership of `/rpc` visible in the route tree. A hook is
 ### Express
 
 ```typescript
+import { Readable } from 'node:stream';
 import { createHandler } from '@atom-forge/rpc';
 import { api } from './api';
 
 const rpc = createHandler(api, '/rpc');
 
+// Mount before body parsers (express.json() etc.): the handler reads the raw body stream.
 app.use(async (req, res, next) => {
-  const request = new Request(
-    `${req.protocol}://${req.get('host')}${req.originalUrl}`,
-    { method: req.method, headers: req.headers as any, body: req.method !== 'GET' ? req : null }
-  );
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (Array.isArray(value)) value.forEach((v) => headers.append(key, v));
+    else if (value !== undefined) headers.set(key, value);
+  }
+  const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+  const request = new Request(`${req.protocol}://${req.get('host')}${req.originalUrl}`, {
+    method: req.method,
+    headers,
+    body: hasBody ? (Readable.toWeb(req) as ReadableStream) : undefined,
+    duplex: 'half', // required by Node.js for streaming request bodies
+  } as RequestInit);
   if (!rpc.match(request)) return next();
   const response = await rpc.handle(request);
   res.status(response.status);
-  response.headers.forEach((v, k) => res.setHeader(k, v));
-  res.send(Buffer.from(await response.arrayBuffer()));
+  // append (not setHeader) so multiple Set-Cookie headers survive
+  response.headers.forEach((v, k) => res.append(k, v));
+  res.end(Buffer.from(await response.arrayBuffer()));
 });
 ```
 
@@ -82,7 +93,8 @@ import { createHandler } from '@atom-forge/rpc';
 import { api } from '@/lib/api';
 
 const rpc = createHandler(api, '/rpc');
-export const GET = ({ request }: { request: Request }) => rpc.handle(request);
+// Route handlers receive the Web API Request itself
+export const GET = (request: Request) => rpc.handle(request);
 export const POST = GET;
 ```
 
@@ -101,3 +113,7 @@ export default defineEventHandler((event) => rpc.handle(toWebRequest(event)));
 > `toWebRequest()` converts the h3 event into a standard `Request`. `defineEventHandler` natively accepts a `Response` return value.
 
 After mounting an adapter, verify one query and one command through the actual application server. In-process handler tests cannot catch a missing route export, a consumed request body, or response headers dropped by an adapter. If the framework already supplies a standard `Request`, prefer forwarding it directly instead of reconstructing it.
+
+### CORS
+
+When `createHandler` is configured with `cors` (see [Server-side usage](server-side-usage.md)), also route `OPTIONS` requests to the handler — for example `export const OPTIONS = GET;` in SvelteKit and Next.js route files. Hook-based and catch-all adapters (`hooks.server.ts`, Express, Hono's `app.all`, Nuxt) already pass every method through.

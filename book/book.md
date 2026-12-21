@@ -12,6 +12,7 @@ children:
   - "[[client-side-usage.md]]"
   - "[[framework-adapters.md]]"
   - "[[communication-protocol.md]]"
+  - "[[upgrading.md]]"
   - "[AI Notes](ai-notes.md)"
 ---
 # Rpc — Type-safe APIs with TypeScript
@@ -33,6 +34,8 @@ This book is for TypeScript developers integrating Rpc into an application. Fami
 3. [Client-side usage](client-side-usage.md): call endpoints, narrow response types, upload files, and test handlers without an HTTP server.
 4. [Framework adapters](framework-adapters.md): connect the handler to your application's request lifecycle.
 5. [Communication protocol](communication-protocol.md): understand request encoding and response negotiation.
+6. [Upgrading](upgrading.md): the changes that need action when you move to a newer version.
+7. [AI Notes](ai-notes.md): copyable instructions for coding agents working in your project.
 
 You can read the chapters in order or go directly to the topic needed for your integration.
 

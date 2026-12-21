@@ -1,9 +1,17 @@
 import {Packr} from "msgpackr";
-import {RPC_ERROR_KEY} from "../util/constants.js";
+import {RPC_ERROR_KEY, RPC_REQUEST_HEADER} from "../util/constants.js";
 import {pipeline} from "../util/pipeline.js";
 import {ClientContext, WritableClientContext} from "./client-context.js";
 import {RpcResponse} from "./rpc-response.js";
-import type {ApiClientDefinition, CallOptions, ClientMiddleware, MiddlewareConfig, OnProgress,} from "./types.js";
+import type {
+    ApiClientDefinition,
+    CallOptions,
+    ClientMiddleware,
+    ClientOptions,
+    MiddlewareConfig,
+    OnProgress,
+    RpcTransport,
+} from "./types.js";
 import {camelToKebabCase} from "../util/string.js";
 
 const rpcMethods = ["$command", "$query", "$get"];
@@ -15,6 +23,13 @@ const rpcMethodTypeMap = {
 const packr = new Packr({structuredClone: true, useRecords: true});
 type RpcType = "command" | "query" | "get";
 type RequestType = "GET" | "QUERY" | "UPLOAD" | "COMMAND";
+/** Default upper bound for a `$query` URL before the arguments move into a POST body. */
+const DEFAULT_MAX_URL_LENGTH = 4096;
+type ClientConfig = {
+    baseUrl: string;
+    transport?: RpcTransport;
+    maxUrlLength: number;
+};
 type BuiltRequest = {
     request: Request;
     url: URL;
@@ -28,11 +43,18 @@ type BuiltRequest = {
  *
  * @template T
  * @param {string} [baseUrl='/api'] - The base URL for the API client.
+ * @param options - Optional transport (e.g. an in-process handler for SSR) and URL length limit.
  * @returns {[ApiClientDefinition<T>, MiddlewareConfig<T>]} A tuple containing the API client and the middleware config object.
  */
 export function createClient<T>(
     baseUrl: string = "/api",
+    options: ClientOptions = {},
 ): [ApiClientDefinition<T>, MiddlewareConfig<T>] {
+    const config: ClientConfig = {
+        baseUrl,
+        transport: options.transport,
+        maxUrlLength: options.maxUrlLength ?? DEFAULT_MAX_URL_LENGTH,
+    };
     const middlewareMap = new Map<string, ClientMiddleware[]>();
 
     function createSetterProxy(path: string[]): any {
@@ -86,21 +108,37 @@ export function createClient<T>(
                                     middlewares.push(...middlewareMap.get(key)!);
                             }
 
-                            await pipeline(ctx, ...middlewares, async (ctx) => {
-                                let result = await call(baseUrl, ctx);
-                                ctx.result = result;
-                                return result;
-                            });
+                            let returned: unknown;
+                            try {
+                                returned = await pipeline(ctx, ...middlewares, async (ctx) => {
+                                    let result = await call(config, ctx);
+                                    ctx.result = result;
+                                    return result;
+                                });
+                            } finally {
+                                ctx._dispose();
+                            }
 
-                            const rpcResponse = ctx.result as RpcResponse<any>;
+                            // The pipeline's return value wins, so a middleware can short-circuit
+                            // (e.g. return a cached `RpcResponse.ok(...)`). Fall back to ctx.result
+                            // for middlewares that call next() without returning its result.
+                            const rpcResponse =
+                                returned instanceof RpcResponse ? returned
+                                    : ctx.result instanceof RpcResponse ? ctx.result
+                                        : undefined;
+                            if (!rpcResponse)
+                                throw new TypeError(
+                                    `[rpc] Client middleware for "${pathSegments.join(".")}" must return an RpcResponse (return await next(), or RpcResponse.ok(...) / RpcResponse.error(...)).`,
+                                );
+                            ctx.result = rpcResponse;
                             rpcResponse._attachCtx(ctx);
                             return rpcResponse;
                         };
-                        invoke.request = (args: any, options: CallOptions = {}) =>
-                            buildRequest(
-                                baseUrl,
-                                new ClientContext(pathSegments, args, rpcType, options),
-                            ).request;
+                        invoke.request = (args: any, options: CallOptions = {}) => {
+                            const ctx = new ClientContext(pathSegments, args, rpcType, options);
+                            ctx._dispose(); // a built request has no call lifetime to time out
+                            return buildRequest(config, ctx).request;
+                        };
                         invoke.response = (response: Response) => decodeResponse(response);
                         invoke.handle = async (
                             handler: { handle(request: Request): Promise<Response> } | ((request: Request) => Promise<Response>),
@@ -108,15 +146,16 @@ export function createClient<T>(
                             options: CallOptions = {},
                         ) => {
                             const ctx = new ClientContext(pathSegments, args, rpcType, options);
-                            const {request} = buildRequest(baseUrl, ctx);
-                            const response =
-                                typeof handler === "function"
-                                    ? await handler(request)
-                                    : await handler.handle(request);
-                            (ctx as WritableClientContext)._response = response;
-                            const rpcResponse = await decodeResponse(response);
-                            rpcResponse._attachCtx(ctx);
-                            return rpcResponse;
+                            try {
+                                const {request} = buildRequest(config, ctx);
+                                const response = await sendWithTransport(handler, request);
+                                (ctx as WritableClientContext)._response = response;
+                                const rpcResponse = await decodeResponse(response);
+                                rpcResponse._attachCtx(ctx);
+                                return rpcResponse;
+                            } finally {
+                                ctx._dispose();
+                            }
                         };
                         return invoke;
                     }
@@ -133,31 +172,40 @@ export function createClient<T>(
     return [api, cfg];
 }
 
-async function call(baseUrl: string, ctx: ClientContext): Promise<RpcResponse<any, any>> {
-    const {request, url, method, body, headers} = buildRequest(baseUrl, ctx);
-    const onProgress = ctx.onProgress;
-    const hasProgress = !!onProgress;
-    const signal = ctx.abortSignal;
-
-    let response: Response;
-    try {
-        response = hasProgress
-            ? await fetchWithXhr(url, method, body, headers, onProgress, signal)
-            : await fetch(request, {
-                credentials: "include",
-                window: null,
-            });
-    } catch (e) {
-        return RpcResponse.error("NETWORK_ERROR", {message: (e as Error).message});
-    }
-
-    (ctx as WritableClientContext)._response = response;
-
-    return decodeResponse(response);
+function sendWithTransport(transport: RpcTransport, request: Request): Promise<Response> {
+    return typeof transport === "function" ? transport(request) : transport.handle(request);
 }
 
-function buildRequest(baseUrl: string, ctx: ClientContext): BuiltRequest {
-    const args = ctx.args;
+async function call(config: ClientConfig, ctx: ClientContext): Promise<RpcResponse<any, any>> {
+    const {request, url, method, body, headers} = buildRequest(config, ctx);
+    const onProgress = ctx.onProgress;
+    const signal = ctx.abortSignal;
+
+    try {
+        // A custom transport (e.g. an in-process handler) has no network, so progress is not reported.
+        const response = config.transport
+            ? await sendWithTransport(config.transport, request)
+            : onProgress
+                ? await fetchWithXhr(url, method, body, headers, onProgress, signal)
+                : await fetch(request, {
+                    credentials: "include",
+                    window: null,
+                });
+        (ctx as WritableClientContext)._response = response;
+        // Decoding reads the body, which can still fail (abort, dropped connection).
+        return await decodeResponse(response);
+    } catch (e) {
+        const message = (e as Error)?.message ?? String(e);
+        if (ctx.timedOut) return RpcResponse.error("TIMEOUT", {message: `Request timed out after ${ctx.timeout}ms`});
+        if (signal?.aborted || (e as Error)?.name === "AbortError")
+            return RpcResponse.error("ABORTED", {message});
+        return RpcResponse.error("NETWORK_ERROR", {message});
+    }
+}
+
+function buildRequest(config: ClientConfig, ctx: ClientContext): BuiltRequest {
+    // Work on a copy: middleware may call next() again (retry), and ctx.args must keep the files.
+    const args = new Map(ctx.args);
     const uploads = new Map<string, File | File[]>();
 
     const isGet = ctx.rpcType === "get";
@@ -178,7 +226,7 @@ function buildRequest(baseUrl: string, ctx: ClientContext): BuiltRequest {
 
     const hasUploads = !!uploads.size;
     const pathString = ctx.path.map(camelToKebabCase).join(".");
-    const url = createRpcUrl(baseUrl, pathString);
+    const url = createRpcUrl(config.baseUrl, pathString);
     const headers = ctx.request.headers;
     const requestType: RequestType = isGet
         ? "GET"
@@ -187,29 +235,32 @@ function buildRequest(baseUrl: string, ctx: ClientContext): BuiltRequest {
             : hasUploads
                 ? "UPLOAD"
                 : "COMMAND";
-    const method: "GET" | "POST" = isCommand ? "POST" : "GET";
+    let method: "GET" | "POST" = isCommand ? "POST" : "GET";
 
     let body: BodyInit | null = null;
 
     switch (requestType) {
         case "GET":
-            args.forEach(
-                (value, key) =>
-                    value !== undefined &&
-                    value !== null &&
-                    url.searchParams.set(key, String(value)),
-            );
+            args.forEach((value, key) => appendGetParam(url.searchParams, key, value));
             break;
         case "QUERY":
-            if (args.size > 0)
-                url.searchParams.set(
-                    "args",
-                    encodeToBase64Url(
-                        new Uint8Array(packr.pack(Object.fromEntries(args))),
-                    ),
-                );
+            if (args.size > 0) {
+                const packed = new Uint8Array(packr.pack(Object.fromEntries(args)));
+                const encoded = encodeToBase64Url(packed);
+                if (url.href.length + "?args=".length + encoded.length > config.maxUrlLength) {
+                    // Too long for a URL (414 / proxy limits): send the arguments in a POST body.
+                    // Such responses are not HTTP-cacheable.
+                    method = "POST";
+                    body = packed;
+                    headers.set("Content-Type", "application/msgpack");
+                } else {
+                    url.searchParams.set("args", encoded);
+                }
+            }
             break;
         case "UPLOAD":
+            // Marks the request as RPC-originated; the server requires it for multipart (CSRF protection).
+            headers.set(RPC_REQUEST_HEADER, "1");
             body = new FormData();
             if (args.size > 0) {
                 const argsObj = Object.fromEntries(args);
@@ -295,6 +346,39 @@ function createRpcUrl(baseUrl: string, pathString: string): URL {
 }
 
 /**
+ * Encodes one `$get` argument as plain query parameters. Arrays are sent as repeated `key[]`
+ * parameters (so a single-element array stays an array on the server); structured values are
+ * rejected because they cannot be represented as text — use `$query` for those.
+ */
+function appendGetParam(params: URLSearchParams, key: string, value: unknown): void {
+    if (value === undefined || value === null) return;
+    if (Array.isArray(value)) {
+        const arrayKey = key.endsWith("[]") ? key : `${key}[]`;
+        for (const item of value) {
+            if (item === undefined || item === null) continue;
+            params.append(arrayKey, toGetValue(key, item));
+        }
+        return;
+    }
+    params.set(key, toGetValue(key, value));
+}
+
+function toGetValue(key: string, value: unknown): string {
+    if (value instanceof Date) return value.toISOString();
+    switch (typeof value) {
+        case "string":
+        case "number":
+        case "boolean":
+        case "bigint":
+            return String(value);
+        default:
+            throw new TypeError(
+                `[rpc] $get argument "${key}" must be a string, number, boolean, bigint, Date, or an array of those; use $query for structured data.`,
+            );
+    }
+}
+
+/**
  * Fetch with XMLHttpRequest for progress tracking and AbortSignal support
  */
 function fetchWithXhr(
@@ -308,13 +392,13 @@ function fetchWithXhr(
     return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
 
-        // 👇 AbortSignal kezelés - ha már megszakított, throw azonnal
+        // Reject immediately when the signal is already aborted
         if (signal?.aborted) {
             reject(new DOMException("Request aborted", "AbortError"));
             return;
         }
 
-        // 👇 Signal listener - ha megszakítják, abort az XHR-t
+        // Abort the XHR when the signal fires
         const abortHandler = () => {
             xhr.abort();
             reject(new DOMException("Request aborted", "AbortError"));
@@ -377,6 +461,8 @@ function fetchWithXhr(
         });
 
         xhr.open(method, url);
+        // Match fetch's `credentials: "include"` so cookies are sent cross-origin too.
+        xhr.withCredentials = true;
         headers.forEach((value, key) => {
             xhr.setRequestHeader(key, value);
         });

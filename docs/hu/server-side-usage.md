@@ -48,6 +48,44 @@ const rpcHandler = createHandler(api, '/rpc', {
 });
 ```
 
+### CSRF-védelem
+
+A commandok csak az `application/json`, `application/msgpack` és `multipart/form-data` tartalomtípust fogadják el; a media type-nak pontosan egyeznie kell (paraméter, pl. `charset` megengedett). `Content-Type` nélküli kérésre a válasz `415`.
+
+JSON és MessagePack törzset más originről nem lehet CORS preflight nélkül küldeni, multipart törzset viszont igen, ezért a multipart commandoknak az `x-atom-forge-rpc` fejlécet is tartalmazniuk kell, különben a válasz `403`. Az Rpc kliens ezt automatikusan hozzáadja. Ha nem Rpc kliensnek (pl. sima HTML űrlapnak) is multipart adatot kell küldenie, kapcsold ki az ellenőrzést, és gondoskodj más CSRF-védelemről:
+
+```typescript
+const rpcHandler = createHandler(api, '/rpc', {csrfProtection: false});
+```
+
+### Cross-origin hozzáférés (CORS)
+
+Alapértelmezésben a handler csak azonos originről érkező hívásokat szolgál ki: az `OPTIONS` kérés `405`-öt kap, és nem kerül ki `Access-Control-*` fejléc. Ha más originről is hívnád az API-t, kapcsold be a `cors` opciót:
+
+```typescript
+const rpcHandler = createHandler(api, '/rpc', {
+	cors: {
+		origin: ['https://app.example.com'], // pontos origin, lista, '*' vagy (origin) => boolean
+		credentials: true,                   // sütik küldése más originről
+		maxAge: 600,                         // preflight cache 10 percre
+	},
+});
+```
+
+Ekkor a handler megválaszolja a preflight kéréseket (engedélyezett originre `204`, egyébként `403`), és minden válaszhoz — a hibákhoz is — hozzáadja az `Access-Control-Allow-Origin`, a `Vary: Origin` és bekapcsolt `credentials` esetén az `Access-Control-Allow-Credentials` fejlécet. Az `allowHeaders` (alapértelmezés: `content-type`, `accept`, `x-atom-forge-rpc`) és az `exposeHeaders` (alapértelmezés: `x-atom-forge-rpc-exec-time`) felülírható. A keretrendszer route-jának az `OPTIONS` kéréseket is a handlerhez kell továbbítania.
+
+### Korlátok és hibanaplózás
+
+```typescript
+const rpcHandler = createHandler(api, '/rpc', {
+	maxBodySize: 1024 * 1024,         // JSON/MessagePack command törzs (alapértelmezés: 1 MiB)
+	maxUploadSize: 100 * 1024 * 1024, // multipart feltöltés (alapértelmezés: 100 MiB)
+	onError: (error, ctx, correlationId) => logger.error({error, correlationId}),
+});
+```
+
+A korlátot túllépő törzset a szerver `413`-mal utasítja el, mielőtt a végpont lefutna. Ha a végpont kivételt dob, a kliens `INTERNAL_ERROR` hibát kap `correlationId`-val (HTTP `500`, a kért formátumban, megtartva az addig beállított fejléceket és sütiket). Ugyanez a `correlationId` kerül az `onError`-hoz; `onError` nélkül `console.error`-ral naplózódik.
+
 ## Az `rpc` objektum
 
 Az `rpc` objektum metódusokat biztosít az API végpontjaid definiálásához. A szerveren használt metódus határozza meg, hogy a kliensnek hogyan kell meghívnia a végpontot.
@@ -88,14 +126,14 @@ Minden kezelő és szerveroldali middleware kap egy `ctx` objektumot a következ
 | `ctx.cookies` | Süti (Cookie) kezelő: `get(name)`, `set(name, value, opts?)`, `delete(name, opts?)`, `getAll()`. |
 | `ctx.headers.request` | A bejövő kérés (request) fejlécei. |
 | `ctx.headers.response` | A módosítható válasz (response) fejlécek. |
-| `ctx.cache.set(seconds)` | Beállítja a `Cache-Control` max-age értékét GET válaszokhoz. |
+| `ctx.cache.set(seconds, {public?})` | Beállítja a `Cache-Control` max-age értékét GET válaszokhoz (`private`, hacsak nem `public: true`). |
 | `ctx.cache.get()` | Visszaadja az aktuális gyorsítótár (cache) időtartamot. |
-| `ctx.status.set(code)` | Beállítja a HTTP válasz státuszkódját. |
+| `ctx.status.set(code)` | Beállítja a HTTP válasz státuszkódját (200–599). |
 | `ctx.status.notFound()` | Rövidítés a gyakori HTTP kódokhoz (lásd alább). |
 | `ctx.env` | Egy `Map<string\|symbol, any>` adatok átadására a middleware-ek között. |
 | `ctx.elapsedTime` | Szerveroldali végrehajtási idő ezredmásodpercben. |
 
-**Státusz rövidítések:** `ok`, `created`, `accepted`, `noContent`, `badRequest`, `unauthorized`, `forbidden`, `notFound`, `methodNotAllowed`, `conflict`, `tooManyRequests`, `serverError`, `serviceUnavailable`, és sok más.
+**Státusz rövidítések:** `ok`, `created`, `accepted`, `noContent`, `badRequest`, `unauthorized`, `forbidden`, `notFound`, `methodNotAllowed`, `conflict`, `tooManyRequests`, `serverError`, `serviceUnavailable`, és sok más. `204`, `205` és `304` esetén a válasz törzs nélkül megy ki, a kliens eredménye `null`.
 
 ## Gyorsítótárazás (Caching)
 
@@ -111,6 +149,14 @@ const api = {
 	},
 };
 ```
+
+Alapértelmezésben a válasz `Cache-Control: private, max-age=…` fejléccel megy ki, így csak a hívó böngészője tárolhatja. Add meg a `{public: true}` opciót, ha a válasz minden hívó számára azonos, és megosztott cache (CDN, proxy) is tárolhatja:
+
+```typescript
+ctx.cache.set(300, {public: true}); // Cache-Control: public, max-age=300
+```
+
+Minden válasz `Vary: Accept` fejlécet is kap, mert ugyanaz az URL az `Accept` fejléctől függően MessagePack-et vagy JSON-t ad vissza.
 
 ## Hibakezelés (Error Handling)
 
@@ -144,11 +190,15 @@ return rpc.error.make('POST_ALREADY_EXISTS', 'Ez a slug már létezik', {slug: p
 | `rpc.error.internalError(details?)` | `INTERNAL_ERROR` | Kezelt belső hiba (automatikus `correlationId`) |
 | `rpc.error.make(code, message?, result?)` | custom (egyedi) | Bármilyen egyedi hibakód |
 
+Az `rpc.error.internalError()` *visszaadott* alkalmazásszintű hiba: a többi helperhez hasonlóan HTTP `200`-zal megy ki, és a kliens a `res.isError('INTERNAL_ERROR')` hívással ellenőrzi. Egy *kezeletlen kivétel* ugyanezt a kódot adja, de HTTP `500`-zal (lásd [Korlátok és hibanaplózás](#korlátok-és-hibanaplózás)). Mindig a hibakódra támaszkodj, ne a HTTP-státuszra. A hibakódot a `details` vagy a `result` nem írhatja felül.
+
 ## `zod` integráció
 
 Az Rpc beépített támogatással rendelkezik a `zod`-hoz a bemenet validálására. Telepítsd a `zod`-ot a projekted függőségeként, és importáld közvetlenül.
 
-Ha a validálás sikertelen, az Rpc automatikusan egy alkalmazásszintű hibát (`200 OK`) ad vissza `INVALID_ARGUMENT` kóddal, és a `ZodIssue` tömböt az `issues` mezőben. A kezelő (handler) nem fut le.
+Ha a validálás sikertelen, az Rpc automatikusan egy alkalmazásszintű hibát (`200 OK`) ad vissza `INVALID_ARGUMENT` kóddal, és a `ZodIssue` tömböt az `issues` mezőben. A kezelő (handler) nem fut le. Az aszinkron refinementek is támogatottak. Csak az argumentumok validálása eredményez `INVALID_ARGUMENT`-et: a kezelőben a saját kódod által dobott `ZodError` kezeletlen hibának számít (`INTERNAL_ERROR`).
+
+A `createHandler` induláskor hibát dob, ha két végpontnév ugyanarra az útvonalra képződik le (például a `getUserID` és a `getUserId` is `get-user-id` lesz).
 
 ```typescript
 // Szerveroldal
@@ -172,7 +222,8 @@ Az `rpc.zod` a `query`-vel és a `get`-tel is működik:
 ```typescript
 rpc.zod({id: z.number()}).query(async ({id}, ctx) => { ...
 })
-rpc.zod({id: z.number()}).get(async ({id}, ctx) => { ...
+// a get argumentumai stringként érkeznek: a nem string típusokat coerce-szel alakítsd át
+rpc.zod({id: z.coerce.number()}).get(async ({id}, ctx) => { ...
 })
 ```
 

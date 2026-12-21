@@ -30,5 +30,6 @@ jobs:
           else
             echo "package.json already at $current, skipping bump"
           fi
+      - run: bun run test
       - run: bun run build
       - run: npm publish --access public --ignore-scripts

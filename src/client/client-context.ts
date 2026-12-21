@@ -2,15 +2,16 @@ import type {CallOptions, OnProgress} from "./types.js";
 
 /**
  * Represents the context for a client-side operation, holding metadata and options related to the operation.
- * @internal
  */
 export class ClientContext<RESULT = any> {
 	/** A Map of custom environment variables relevant to the client context. */
 	public readonly env: Map<string | symbol, any> = new Map();
-	/** An object with methods to set and get cache duration. */
+	/** Signal that aborts the request: the caller's `abortSignal`, combined with `timeout` when set. */
 	public readonly abortSignal?: AbortSignal;
-	/** An object with methods to set and get cache duration. */
+	/** Callback receiving upload/download progress (switches the transport to XHR). */
 	public readonly onProgress?: OnProgress;
+	/** The call's timeout in milliseconds, if any. */
+	public readonly timeout?: number;
 	/** A Map object representing arguments passed to the server */
 	public readonly args: Map<string, any>;
 	/** The request path segments */
@@ -31,6 +32,13 @@ export class ClientContext<RESULT = any> {
 	public readonly rpcType: "command" | "query" | "get";
 
 	private readonly start: number;
+	private _timedOut = false;
+	private _timer?: ReturnType<typeof setTimeout>;
+
+	/** `true` when the call was aborted because its `timeout` elapsed. */
+	get timedOut(): boolean {
+		return this._timedOut;
+	}
 
 	/** Indicates the time elapsed since the creation of the ClientContext instance */
 	get elapsedTime() {
@@ -62,8 +70,26 @@ export class ClientContext<RESULT = any> {
 			},
 		};
 		this._headers = _headers;
-		this.abortSignal = options.abortSignal;
 		this.onProgress = options.onProgress;
+		this.timeout = options.timeout;
+		this.abortSignal = options.abortSignal;
+		if (options.timeout !== undefined && options.timeout > 0) {
+			const controller = new AbortController();
+			const external = options.abortSignal;
+			if (external?.aborted) controller.abort(external.reason);
+			else external?.addEventListener("abort", () => controller.abort(external.reason), {once: true});
+			this._timer = setTimeout(() => {
+				this._timedOut = true;
+				controller.abort(new DOMException(`Request timed out after ${options.timeout}ms`, "TimeoutError"));
+			}, options.timeout);
+			this.abortSignal = controller.signal;
+		}
+	}
+
+	/** Stops the timeout timer once the call has finished. @internal */
+	_dispose(): void {
+		if (this._timer !== undefined) clearTimeout(this._timer);
+		this._timer = undefined;
 	}
 
 	getArgs() {

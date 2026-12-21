@@ -4,6 +4,7 @@ import type {UnwrappedPromise} from "../util/types.js";
 import type {ClientContext} from "./client-context.js";
 import {RPC_ERROR_KEY} from "../util/constants.js";
 import type {RpcResponse} from "./rpc-response.js";
+import type {RpcMethodImplementationDescriptor} from "../server/types.js";
 export type {RpcResponse};
 
 type RpcErrorKey = typeof RPC_ERROR_KEY;
@@ -27,7 +28,6 @@ type ExtractErrors<R> = R extends RpcErrorShape ? R : never;
  * Represents a middleware function that operates on the client context during
  * the execution cycle. This middleware type is used to manipulate or process
  * the client context or the result during the middleware chain.
- * @internal
  */
 export type ClientMiddleware<RET = any> = Middleware<ClientContext, RET>;
 
@@ -44,7 +44,6 @@ export type ClientMiddleware<RET = any> = Middleware<ClientContext, RET>;
  * @param {number} progress.total - The total size of the data to be transferred.
  * @param {number} progress.percent - The percentage of the data transfer that has been completed.
  * @param {'upload' | 'download'} progress.phase - The current phase of the data transfer operation, either "upload" or "download".
- * @internal
  */
 export type OnProgress = (progress: {
 	loaded: number;
@@ -55,7 +54,6 @@ export type OnProgress = (progress: {
 
 /**
  * Represents options that can be used to customize the behavior of a call or request.
- * @internal
  */
 export type CallOptions = {
 	/**
@@ -77,6 +75,33 @@ export type CallOptions = {
 	 * and standard headers to define how the request should be processed.
 	 */
 	headers?: HeadersInit;
+	/**
+	 * Aborts the call after this many milliseconds; the response status is then `TIMEOUT`.
+	 * Can be combined with `abortSignal`.
+	 */
+	timeout?: number;
+};
+
+/**
+ * Sends a built RPC `Request` and returns the `Response`: a function such as `fetch` or
+ * SvelteKit's `event.fetch`, or an object with `handle()` such as an `RpcHandler` (in-process calls).
+ */
+export type RpcTransport =
+	| ((request: Request) => Promise<Response>)
+	| { handle(request: Request): Promise<Response> };
+
+/** Options for `createClient`. */
+export type ClientOptions = {
+	/**
+	 * Replaces the default `fetch`/XHR transport. Pass the server's `RpcHandler` to call it in-process
+	 * during SSR, or a framework-provided fetch. Client middleware still runs; `onProgress` is not reported.
+	 */
+	transport?: RpcTransport;
+	/**
+	 * Maximum `$query` URL length in characters (default 4096). Longer queries send their arguments
+	 * as a MessagePack POST body instead; those responses are not HTTP-cacheable.
+	 */
+	maxUrlLength?: number;
 };
 
 /** A type that can be either a single middleware or an array of them. */
@@ -100,7 +125,6 @@ type MiddlewareConfigFromApi<T> = {
 
 /**
  * The main middleware configuration type. It combines the global '$' with this transformed structure.
- * @internal
  */
 export type MiddlewareConfig<T> = {
 	$?: MiddlewareAssignable; // Global middleware assignment
@@ -120,14 +144,14 @@ export interface RpcMethodDescriptor {
  */
 type MappedApi<T> = {
 	[K in keyof T]: T[K] extends RpcMethodDescriptor
-		? // RPC metódus -> átalakítjuk hívható metódussá
+		? // RPC method -> callable client method
 		CallableRpcMethod<GetArgs<T[K]>, GetSuccessRet<T[K]>, GetErrorRet<T[K]>, GetRpcType<T[K]>>
 		: T[K] extends object
 			? T[K] extends Function | RpcMethodDescriptor
 				? never
-				: keyof ApiClientDefinition<T[K]> extends never // Itt a módosítás: ellenőrizzük, hogy az eredmény üres-e
-					? never // Ha üres, akkor a kulcsot (pl. 'beta') is kiszűrjük
-					: ApiClientDefinition<T[K]> // Ha nem üres, megtartjuk
+				: keyof ApiClientDefinition<T[K]> extends never // Is the mapped group empty?
+					? never // Yes: drop the key (e.g. a group without endpoints)
+					: ApiClientDefinition<T[K]> // No: keep the group
 			: never;
 };
 
@@ -140,7 +164,6 @@ type FilteredKeys<T> = {
 
 /**
  * The final type only contains filtered and transformed properties.
- * @internal
  */
 export type ApiClientDefinition<T> = Pick<
 	MappedApi<T>,
@@ -150,11 +173,19 @@ export type ApiClientDefinition<T> = Pick<
 /**
  *Extract the ARGS type from the zod schema or the implementation function.
  */
-type GetArgs<T> = T extends { zodSchema: z.ZodSchema<infer ZodArgs> }
-	? ZodArgs
+type GetArgs<T> = T extends RpcMethodImplementationDescriptor<any, any, any, infer INPUT>
+	? INPUT
 	: T extends { implementation: (args: infer ARGS) => any }
 		? ARGS
 		: never;
+
+/**
+ * The argument list of a client call: `args` may be omitted when the endpoint takes no
+ * arguments or all of them are optional.
+ */
+type CallArgs<ARGS> = {} extends ARGS
+	? [args?: ARGS, options?: CallOptions]
+	: [args: ARGS, options?: CallOptions];
 
 /**
  *  Extract the success return type (non-error returns).
@@ -179,13 +210,12 @@ type GetRpcType<T> = T extends RpcMethodDescriptor ? T["rpcType"] : never;
  *  Describes the callable method that the proxy returns.
  */
 type RpcCallable<ARGS, TSuccess, TError extends RpcErrorShape> = {
-	(args: ARGS, options?: CallOptions): Promise<RpcResponse<TSuccess, TError>>;
-	request(args: ARGS, options?: CallOptions): Request;
+	(...args: CallArgs<ARGS>): Promise<RpcResponse<TSuccess, TError>>;
+	request(...args: CallArgs<ARGS>): Request;
 	response(response: Response): Promise<RpcResponse<TSuccess, TError>>;
 	handle(
 		handler: { handle(request: Request): Promise<Response> } | ((request: Request) => Promise<Response>),
-		args: ARGS,
-		options?: CallOptions,
+		...args: CallArgs<ARGS>
 	): Promise<RpcResponse<TSuccess, TError>>;
 };
 

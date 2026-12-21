@@ -1,5 +1,9 @@
 # SSR Client Handler
 
+> **Status:** the explicit building block exists — `createClient(baseUrl, { transport: rpcHandler })`
+> calls the handler in-process. The global `configureSsrHandler` / `withSsrTransport` API below is
+> still a proposal (it needs `AsyncLocalStorage`, which must stay out of browser bundles).
+
 In SSR contexts (Next.js, SvelteKit, Nuxt, plain Node.js), your server-side
 code and the RPC handler run in the same process. Making HTTP requests to
 your own server is wasteful — it adds network overhead, serialization

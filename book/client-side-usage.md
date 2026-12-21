@@ -39,8 +39,37 @@ const result = await client.posts.list.$query({page: 1}, {
 
 	// Add custom request headers for this call only
 	headers: new Headers({'X-Custom-Header': 'value'}),
+
+	// Abort after 5 seconds; the response status is then 'TIMEOUT'
+	timeout: 5000,
 });
 ```
+
+## Client Options
+
+`createClient` accepts an optional second argument:
+
+```typescript
+const [client, cfg] = createClient<typeof api>('/rpc', {
+	// Replace fetch/XHR: a function (request) => Promise<Response>, or an object with handle()
+	transport: rpcHandler,
+	// $query URLs longer than this send their arguments as a POST body instead (default: 4096)
+	maxUrlLength: 4096,
+});
+```
+
+**Server-side rendering.** On the server, pass the `RpcHandler` (or a framework fetch such as SvelteKit's `event.fetch`) as `transport` to call endpoints in-process without an HTTP round-trip. Client middleware still runs, so forward the incoming request's cookies or authorization header with a middleware if your endpoints need them. `onProgress` is not reported with a custom transport.
+
+```typescript
+// server-only module
+const [serverClient, serverCfg] = createClient<typeof api>('/rpc', {transport: rpcHandler});
+serverCfg.$ = makeClientMiddleware(async (ctx, next) => {
+	ctx.request.headers.set('cookie', incomingCookieHeader);
+	return await next();
+});
+```
+
+**Long queries.** `$query` arguments travel in the URL. When the URL would exceed `maxUrlLength`, the client sends them as a MessagePack `POST` body instead; the server accepts both. Responses to such `POST` queries are not HTTP-cached.
 
 ## Building Requests
 
@@ -128,6 +157,8 @@ Treat the response as the decision point for your UI or calling code. An applica
 - Application-level errors: `'INVALID_ARGUMENT'`, `'PERMISSION_DENIED'`, custom codes, etc.
 - Transport errors: `'HTTP:401'`, `'HTTP:404'`, `'HTTP:500'`, etc.
 - Network errors: `'NETWORK_ERROR'`
+- Cancelled requests (via `abortSignal`): `'ABORTED'`
+- Timed-out requests (via `timeout`): `'TIMEOUT'`
 
 ```typescript
 const res = await client.posts.create.$command({title: 'Hello'});
@@ -205,7 +236,7 @@ cfg.$ = clientLogger('/rpc'); // apply globally
 The `makeClientMiddleware` function is used to create a client-side middleware.
 
 > [!warning] Return the middleware result
-> Use `return await next()`, or save and return its result after post-processing, as shown below. Calling `next()` without returning its result loses the response.
+> Use `return await next()`, or save and return its result after post-processing, as shown below. The value returned by the chain is what the caller receives.
 
 ```typescript
 import {makeClientMiddleware} from '@atom-forge/rpc';
@@ -220,3 +251,19 @@ const loggerMiddleware = makeClientMiddleware(async (ctx, next) => {
 // Apply middleware to all routes
 cfg.$ = loggerMiddleware;
 ```
+
+Assigning to `cfg.$`, a group, or an endpoint **appends** to the middleware already registered there; it does not replace it. Middleware runs from the outermost scope inward: global, then group, then endpoint, in registration order.
+
+A middleware can also answer without calling `next()` — for example from a cache or in tests — by returning its own `RpcResponse`:
+
+```typescript
+import {makeClientMiddleware, RpcResponse} from '@atom-forge/rpc';
+
+cfg.posts.list = makeClientMiddleware(async (ctx, next) => {
+	const cached = cache.get(ctx.getArgs());
+	if (cached) return RpcResponse.ok(cached); // no network request
+	return await next();
+});
+```
+
+The value returned by the middleware chain is what the caller receives. If a middleware calls `next()` without returning it, the client falls back to the network response; if neither yields an `RpcResponse`, the call throws a `TypeError`.

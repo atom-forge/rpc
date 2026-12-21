@@ -60,16 +60,19 @@ export function clientLogger(baseUrl: string = "/api"): ClientMiddleware {
         const args = ctx.getArgs();
         if (Object.keys(args).length > 0) log("ARG:", args);
 
+        let returned: unknown;
         try {
-            await next();
+            returned = await next();
         } catch (e) {
             log("PIPELINE ERR:", e);
             flush();
             throw e;
         }
 
-        const rpcResponse = ctx.result as RpcResponse<any, any>;
-        log("RES:", rpcResponse.result);
+        // A downstream middleware may short-circuit without setting ctx.result.
+        if (returned !== undefined) ctx.result = returned;
+        const rpcResponse = ctx.result as RpcResponse<any, any> | undefined;
+        log("RES:", rpcResponse?.result);
 
         if (!ctx.response) {
             const duration = Math.round(ctx.elapsedTime);
@@ -81,5 +84,6 @@ export function clientLogger(baseUrl: string = "/api"): ClientMiddleware {
         }
 
         flush();
+        return returned;
     };
 }

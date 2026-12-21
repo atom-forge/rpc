@@ -5,7 +5,6 @@ import type {ServerContext} from "./server-context.js";
 
 /**
  * Represents middleware for handling server-specific logic within the application lifecycle.
- * @internal
  */
 export type ServerMiddleware<RET = any> = Middleware<ServerContext, RET>;
 
@@ -17,9 +16,11 @@ export interface RpcMethodImplementationDescriptor<
 	ARGS,
 	RET,
 	Type extends "query" | "command" | "get",
+	INPUT = ARGS,
 > extends RpcMethodDescriptor {
 	rpcType: Type;
-	zodSchema?: z.ZodSchema<ARGS>;
+	/** Validates the arguments; its input type is what the client sends, its output type is what the implementation receives. */
+	zodSchema?: z.ZodType<ARGS, INPUT>;
 	implementation: (args: ARGS) => RET | Promise<RET>;
 }
 
@@ -34,7 +35,6 @@ export type GetZodSchema<T> =
 
 /**
  * This generic type is for the API definition on the server side.
- * @internal
  */
 export type ApiDefinition<T> = {
 	[K in keyof T]: T[K] extends RpcMethodImplementationDescriptor<any, any, any>

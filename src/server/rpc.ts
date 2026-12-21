@@ -10,13 +10,13 @@ type RpcType = "query" | "command" | "get";
 export function rpcFactory<
 	SERVER_CONTEXT extends ServerContext = ServerContext,
 >() {
-	function makeDescriptor<Type extends RpcType, ARGS, RET>(
+	function makeDescriptor<Type extends RpcType, ARGS, RET, INPUT = ARGS>(
 		rpcType: Type,
 		implementation: (args: ARGS, ctx: SERVER_CONTEXT) => RET | Promise<RET>,
-		zodSchema?: z.ZodSchema<ARGS>,
+		zodSchema?: z.ZodType<ARGS, INPUT>,
 		middleware?: ServerMiddleware | ServerMiddleware[],
-	): RpcMethodImplementationDescriptor<ARGS, RET, Type> {
-		const descriptor: RpcMethodImplementationDescriptor<ARGS, RET, Type> = {
+	): RpcMethodImplementationDescriptor<ARGS, RET, Type, INPUT> {
+		const descriptor: RpcMethodImplementationDescriptor<ARGS, RET, Type, INPUT> = {
 			rpcType,
 			implementation: implementation as (args: ARGS) => RET | Promise<RET>,
 			...(zodSchema && {zodSchema}),
@@ -29,14 +29,15 @@ export function rpcFactory<
 		middleware?: ServerMiddleware | ServerMiddleware[],
 	) {
 		const schema = z.object(schemaDef);
-		type InferredArgs = z.infer<typeof schema>;
+		type InferredArgs = z.output<typeof schema>;
+		type InputArgs = z.input<typeof schema>;
 		return {
 			query: <TRet>(impl: (args: InferredArgs, ctx: SERVER_CONTEXT) => TRet | Promise<TRet>) =>
-				makeDescriptor<"query", InferredArgs, TRet>("query", impl, schema, middleware),
+				makeDescriptor<"query", InferredArgs, TRet, InputArgs>("query", impl, schema, middleware),
 			command: <TRet>(impl: (args: InferredArgs, ctx: SERVER_CONTEXT) => TRet | Promise<TRet>) =>
-				makeDescriptor<"command", InferredArgs, TRet>("command", impl, schema, middleware),
+				makeDescriptor<"command", InferredArgs, TRet, InputArgs>("command", impl, schema, middleware),
 			get: <TRet>(impl: (args: InferredArgs, ctx: SERVER_CONTEXT) => TRet | Promise<TRet>) =>
-				makeDescriptor<"get", InferredArgs, TRet>("get", impl, schema, middleware),
+				makeDescriptor<"get", InferredArgs, TRet, InputArgs>("get", impl, schema, middleware),
 		};
 	}
 
@@ -74,7 +75,7 @@ export function rpcFactory<
 				message?: string,
 				result?: TResult,
 			): {[K in typeof RPC_ERROR_KEY]: TCode} & {message?: string} & TResult {
-				return {[RPC_ERROR_KEY]: code, ...(message !== undefined && {message}), ...(result ?? {})} as any;
+				return {...(result ?? {}), ...(message !== undefined && {message}), [RPC_ERROR_KEY]: code} as any;
 			},
 			invalidArgument,
 			permissionDenied,

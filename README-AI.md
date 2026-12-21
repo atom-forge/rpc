@@ -16,7 +16,7 @@ Zod is a peer dependency (version 4 or later). Import `z` from `zod`, not from `
 
 1. **Keep server code on the server.** Use `import type` to share the API definition with the client; do not bundle server implementations or secrets into browser code.
 2. **Match endpoint kinds.** Define `rpc.query`, `rpc.get`, or `rpc.command`; call them with `$query`, `$get`, or `$command`, respectively. Queries and gets use GET; commands use POST. Use commands for mutations.
-3. **Validate untrusted input.** TypeScript types do not validate requests at runtime. Use `rpc.zod({ ... })` for runtime validation. Plain `get` query parameters arrive as strings, so account for that in schemas.
+3. **Validate untrusted input.** TypeScript types do not validate requests at runtime. Use `rpc.zod({ ... })` for runtime validation. Plain `get` query parameters arrive as strings (arrays as string arrays), so use `z.coerce.*` for other types; `$get` rejects object arguments — use `$query` for structured data.
 4. **Use the same base path on both sides.** For example, pair `createHandler(api, '/rpc')` with `createClient<typeof api>('/rpc')`.
 5. **Wire the framework's actual Web Request.** `handler.handle(request)` accepts a `Request`, not a framework event or context. Adapter signatures differ by framework; use the framework's current request-handler signature.
 6. **Return the middleware result.** In both server and client middleware, use `return await next()`, or return the saved result after post-processing. An intentional early exit may skip `next()`.
@@ -74,11 +74,13 @@ The relative import above illustrates the type-only connection; adapt it to your
 ## Common extensions
 
 - **Custom server context:** use `rpcFactory<AppContext>()` for typed endpoints and `createHandler`'s `createServerContext` option to supply the runtime context.
-- **Server middleware:** define it with `makeServerMiddleware`, then attach it with `rpc.middleware(mw)` or `.on(group)`. Context exposes request/response headers, cookies, status, GET caching, and shared `ctx.env` state.
-- **Client middleware:** define it with `makeClientMiddleware`. Assign `cfg.$ = mw` globally, `cfg.posts.$ = mw` for a group, or `cfg.posts.create = mw` for one endpoint. Arrays attach multiple middleware functions.
+- **Server middleware:** define it with `makeServerMiddleware`, then attach it with `rpc.middleware(mw)` or `.on(group)`. Context exposes request/response headers, cookies, status, GET caching (`private` by default; `ctx.cache.set(s, {public: true})` for shared caches), and shared `ctx.env` state.
+- **Client middleware:** define it with `makeClientMiddleware`. Assign `cfg.$ = mw` globally, `cfg.posts.$ = mw` for a group, or `cfg.posts.create = mw` for one endpoint. Arrays attach multiple middleware functions. A middleware may short-circuit by returning `RpcResponse.ok(...)` without calling `next()`; the chain's return value is what the caller receives.
+- **Handler options:** `createHandler(api, '/rpc', { maxBodySize, maxUploadSize, onError, csrfProtection, cors, createServerContext })`. Cross-origin callers need `cors: { origin, credentials? }`, and the framework route must forward `OPTIONS`. Oversized bodies get `413`; thrown errors become `INTERNAL_ERROR` with a `correlationId` passed to `onError`.
 - **Debug logging:** attach `clientLogger('/rpc')` to `cfg.$`; its base URL must match the client's.
-- **Cancellation and progress:** pass `abortSignal` and/or `onProgress` in call options. Progress tracking uses XHR instead of fetch.
-- **File uploads:** call `$command({ file })` or `$command({ 'files[]': files })` with `File` values.
+- **Cancellation, timeout, and progress:** pass `abortSignal`, `timeout` (ms), and/or `onProgress` in call options. Cancelled calls report `ABORTED`, timed-out calls `TIMEOUT`. Progress tracking uses XHR instead of fetch.
+- **SSR / in-process calls:** `createClient<typeof api>('/rpc', { transport: rpcHandler })` calls the handler directly (or pass a framework fetch). Forward cookies/auth headers with a client middleware.
+- **File uploads:** call `$command({ file })` or `$command({ 'files[]': files })` with `File` values. Multipart commands require the `x-atom-forge-rpc` header (CSRF protection); the client sends it automatically, and other clients must add it or use `createHandler(..., { csrfProtection: false })`.
 - **Result types:** `RpcResult<typeof client.posts.getById>` extracts an endpoint's success result type.
 - **In-process tests:** `client.posts.getById.$query.handle(handler, { id: 1 })` builds a request, invokes the handler, and decodes the response without an HTTP server. Alternatively use `.request(args, options)` and `.response(response)`. Request building does not execute client middleware; provide test headers/cookies explicitly in call options.
 
@@ -94,5 +96,6 @@ Read only the sections relevant to the task rather than loading the entire refer
 | [Client-side usage](docs/en/client-side-usage.md) | Calls, response narrowing, result types, middleware, uploads, options, and in-process testing |
 | [Framework adapters](docs/en/framework-adapters.md) | SvelteKit, Next.js, Nuxt, Express, and Hono integration |
 | [Communication protocol](docs/en/communication-protocol.md) | Wire formats, content negotiation, and response headers |
+| [Upgrading](docs/en/upgrading.md) | Changes that need action when moving to a newer version, with what to do |
 
 For implementation-sensitive questions, verify the installed version's types and source rather than assuming behavior from another RPC library. See [CHANGELOG.md](CHANGELOG.md) for version changes and [LICENSE](LICENSE) for usage terms.

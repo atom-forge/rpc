@@ -9,3 +9,4 @@ Az Rpc egy full-stack RPC (Remote Procedure Call) keretrendszer TypeScript proje
 * [Szerveroldali használat](./server-side-usage.md)
 * [Kliensoldali használat](./client-side-usage.md)
 * [Keretrendszer adapterek](./framework-adapters.md)
+* [Frissítés (Upgrading)](./upgrading.md)
