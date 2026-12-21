@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+---
+
+## [0.4.0] - 2026-12-21
+
 ### Added
 
 - `TODO.md` for planned work and a `notes/` folder for ideas, plans, and specs, with rules in `AGENTS.md`: neither is an instruction, finished items leave `TODO.md`, and neither is shipped. The former `ideas/` folder moved to `notes/`; `TODO.md` lists the remaining framework tasks.
